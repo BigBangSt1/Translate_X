@@ -1,17 +1,24 @@
 # Hướng dẫn Build & Chạy (WSL Ubuntu & Windows)
 
-## 1. Chạy ngay trên Windows (100% Native, không cần Python)
+## 1. Chuẩn bị thư mục `dist/` (100% Native, không cần Python)
 
-Thư mục `dist/` đã đóng gói sẵn đủ 3 tệp:
-- `translate_x_gui.exe` — Giao diện Windows (đã nhúng font `NotoSans-Regular.ttf` hiển thị đủ tiếng Việt).
-- `translate_x_cli.exe` — Dòng lệnh (`init-config`, `translate`, `pack`, `export-pdf`, `extract`).
-- `pdfium.dll` — Engine PDF native cho Rust (`pdfium-render`).
+`dist/` **không nằm trong git**: sau khi clone, bạn phải tự tạo thư mục này với đủ 3 tệp:
+- `translate_x_gui.exe` — Giao diện Windows (đã nhúng font `NotoSans-Regular.ttf` hiển thị đủ tiếng Việt). Tự build theo mục 2.
+- `translate_x_cli.exe` — Dòng lệnh (`init-config`, `translate`, `pack`, `export-pdf`, `extract`). Tự build theo mục 2.
+- `pdfium.dll` — Engine PDF native cho Rust (`pdfium-render`). Tự tải theo hướng dẫn dưới đây.
 
-Chỉ cần đặt `pdfium.dll` cạnh tệp `.exe`, nháy đúp `translate_x_gui.exe` là chạy ngay.
+### Tải `pdfium.dll`
 
-## 2. Build lại `.exe` từ WSL (`Ubuntu-24.04`)
+1. Tải [pdfium-win-x64.tgz (bản `chromium/8230`)](https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-win-x64.tgz) từ dự án [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries). Dự án đang dùng PDFium `162.0.8230.0` (x64).
+2. Giải nén, chép `bin\pdfium.dll` vào `dist\`, cạnh các tệp `.exe`.
 
-Máy đã có sẵn `rustc 1.92.0`, `cargo 1.92.0`, target `x86_64-pc-windows-gnu` và linker `x86_64-w64-mingw32-gcc`:
+Chương trình tìm `pdfium.dll` lần lượt ở: thư mục chứa `.exe`, thư mục hiện hành, rồi thư viện hệ thống (`PATH`). Nếu thiếu, chương trình báo lỗi `Không tìm thấy pdfium.dll cạnh tệp thực thi hoặc trong PATH`.
+
+Khi đã đủ 3 tệp, nháy đúp `translate_x_gui.exe` là chạy.
+
+## 2. Build `.exe` từ WSL (`Ubuntu-24.04`)
+
+Cần có `rustc 1.92.0`, `cargo 1.92.0`, target `x86_64-pc-windows-gnu` và linker `x86_64-w64-mingw32-gcc`:
 
 ```bash
 cd /mnt/d/01.PlaceWork/Projects/Translate_X
@@ -24,7 +31,8 @@ CARGO_TARGET_DIR=$HOME/.cache/translate_x_target \
 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
 cargo build --target x86_64-pc-windows-gnu --release -p translate_x_cli -p translate_x_gui
 
-# Chép vào dist/ (giữ nguyên pdfium.dll cạnh exe)
+# Tạo dist/ nếu chưa có, rồi chép .exe vào (đặt cạnh pdfium.dll)
+mkdir -p dist
 cp $HOME/.cache/translate_x_target/x86_64-pc-windows-gnu/release/translate_x_*.exe dist/
 ```
 
