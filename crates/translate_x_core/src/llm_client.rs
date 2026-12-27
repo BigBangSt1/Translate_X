@@ -114,9 +114,10 @@ impl LlmClient {
             }
         });
 
-        let resp = self.http.post(&url).json(&body).send().await?;
+        // Gemini takes the key in the URL, and reqwest errors print the URL: never let it through.
+        let resp = self.http.post(&url).json(&body).send().await.map_err(reqwest::Error::without_url)?;
         let status = resp.status();
-        let val: Value = resp.json().await?;
+        let val: Value = resp.json().await.map_err(reqwest::Error::without_url)?;
         if !status.is_success() {
             return Err(TranslateError::LlmApi(format!(
                 "Gemini HTTP {status}: {val}"
@@ -167,9 +168,9 @@ impl LlmClient {
                 .header("X-Title", "Translate_X");
         }
 
-        let resp = req.send().await?;
+        let resp = req.send().await.map_err(reqwest::Error::without_url)?;
         let status = resp.status();
-        let val: Value = resp.json().await?;
+        let val: Value = resp.json().await.map_err(reqwest::Error::without_url)?;
         if !status.is_success() {
             return Err(TranslateError::LlmApi(format!(
                 "OpenAI-compatible HTTP {status}: {val}"
@@ -201,6 +202,18 @@ pub fn strip_outer_code_fence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn connection_errors_do_not_leak_the_api_key() {
+        let cfg = AppConfig {
+            base_url: "http://127.0.0.1:9".to_string(),
+            api_key: "SECRET-KEY".to_string(),
+            max_retries: 0,
+            ..Default::default()
+        };
+        let err = LlmClient::new(cfg).unwrap().generate("s", "u", &[]).await.unwrap_err();
+        assert!(!format!("{err} {err:?}").contains("SECRET-KEY"));
+    }
 
     #[test]
     fn strip_fence_works() {

@@ -6,10 +6,16 @@ pub mod html_packer;
 pub mod layout_ir;
 pub mod llm_client;
 pub mod models;
+pub mod overlay;
+pub mod page_layout;
 pub mod pdf_engine;
 pub mod pdf_export;
 pub mod pipeline;
+pub mod preview;
 pub mod prompts;
+pub mod review;
+pub mod review_chat;
+pub mod review_ops;
 
 pub use config::{AppConfig, LayoutMode, LlmProvider};
 pub use error::{Result, TranslateError};

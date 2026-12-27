@@ -10,7 +10,8 @@ Translate_X/
 │   ├── 01_ARCHITECTURE.md
 │   ├── 02_CODE_STRUCTURE.md
 │   ├── 03_LUKA_LOOP_RULES.md
-│   └── 04_BUILD_WINDOWS.md
+│   ├── 04_BUILD_WINDOWS.md
+│   └── 05_REVIEW_UI.md
 ├── prompts/                    # Bộ prompt chuẩn nhúng vào binary qua include_str!
 │   ├── si_translation.md       # Quy tắc dịch học thuật thuần ngữ nghĩa (Anh -> Việt)
 │   ├── si_layout.md            # Quy tắc dàn trang HTML/CSS cô lập từng trang
@@ -31,13 +32,22 @@ Translate_X/
 │   │       ├── llm_client.rs   # Client async reqwest (Gemini & OpenAI-compatible, retry/backoff)
 │   │       ├── html_packer.rs  # Lắp ghép, Base64 ảnh, 9 cổng Auto-QA, CSP, print CSS, dọn work/
 │   │       ├── pdf_export.rs   # Xuất HTML -> PDF bằng Microsoft Edge headless trên Windows
-│   │       └── pipeline.rs     # Bộ điều phối 6 pha bất đồng bộ + gửi sự kiện tiến độ
+│   │       ├── pipeline.rs     # Bộ điều phối 6 pha bất đồng bộ + gửi sự kiện tiến độ (CLI)
+│   │       ├── page_layout.rs  # Gom ký tự trên trang thành đoạn, ô bảng, mục danh sách
+│   │       ├── overlay.rs      # Đặt bản dịch vào đúng khung chữ gốc, trên ảnh nền của trang
+│   │       ├── review.rs       # Phiên review: quyết định từng trang, bản dịch, hoàn tác, thuật ngữ, lưu/nạp
+│   │       ├── review_chat.rs  # Prompt chat & đọc yêu cầu sửa do LLM trả về
+│   │       ├── review_ops.rs   # Mở phiên, dịch một trang, chạy chat, xuất tệp
+│   │       └── preview.rs      # Chụp HTML trang dịch thành PNG bằng Edge/Chrome headless
 │   ├── translate_x_cli/        # Ứng dụng dòng lệnh (clap)
 │   │   ├── Cargo.toml
 │   │   └── src/main.rs         # Lệnh: translate, pack, export-pdf, init-config
 │   └── translate_x_gui/        # Ứng dụng Windows GUI (eframe/egui)
 │       ├── Cargo.toml
-│       └── src/main.rs         # Giao diện kéo-thả PDF, cấu hình API, tiến độ 6 pha, mở HTML/PDF
+│       └── src/
+│           ├── main.rs         # Khởi động cửa sổ, font tiếng Việt
+│           ├── app.rs          # Trạng thái & tác vụ nền
+│           └── views.rs        # Vẽ màn hình review song song, chat, cài đặt
 └── skill-luka-loop.zip         # Bản gốc tham khảo từ Gemini Skill
 ```
 
@@ -58,4 +68,4 @@ Translate_X/
   6. Chèn CSP, script lọc liên kết MathJax và CSS/JS in ấn đúng khổ trang.
   7. Tự động đặt tên tệp ASCII an toàn, tự tăng số `_2`, `_3` nếu trùng và chỉ dọn `work/` sau khi `[QA PASS]`.
 - **`pdf_export.rs`**: Dò tìm `msedge.exe` (hoặc Chrome) trên Windows để chuyển tệp HTML tự chứa thành tệp `.pdf` sắc nét đúng kích thước từng trang.
-- **`pipeline.rs`**: Điều phối toàn bộ quy trình 6 pha, phát `PipelineEvent` qua `tokio::sync::mpsc` để CLI in log và GUI cập nhật thanh tiến độ theo thời gian thực.
+- **`pipeline.rs`**: Điều phối toàn bộ quy trình 6 pha, phát `PipelineEvent` qua `tokio::sync::mpsc` để CLI in log theo thời gian thực. GUI không dùng luồng này mà dùng `review_ops.rs` (xem [05_REVIEW_UI.md](./05_REVIEW_UI.md)).

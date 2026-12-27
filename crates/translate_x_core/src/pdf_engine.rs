@@ -229,8 +229,10 @@ impl DefaultPdfEngine {
                 .render_with_config(&PdfRenderConfig::new().set_target_width(width))
                 .map_err(|e| TranslateError::PdfEngine(e.to_string()))?;
             let out_path = out_dir.join(format!("page_{p}.png"));
+            // Pages are opaque: without the alpha channel they can be packed as JPEG later.
             bitmap
                 .as_image()
+                .into_rgb8()
                 .save(&out_path)
                 .map_err(|e| TranslateError::PdfEngine(e.to_string()))?;
             results.push(out_path);

@@ -17,6 +17,7 @@ const MATHJAX_ALLOWED_URL: &str =
 
 const CSP_META: &str = r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; script-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/mathjax@3.2.2/; connect-src 'none'; base-uri 'none'; form-action 'none';">"#;
 
+// No `size` here: Chromium would let it win over the page sizes that `overlay` defines.
 const PRINT_CSS: &str = r#"<style id="translate-x-print-css">
 @media print {
     html, body { background: #ffffff !important; padding: 0 !important; margin: 0 !important; }
@@ -30,8 +31,11 @@ const PRINT_CSS: &str = r#"<style id="translate-x-print-css">
     }
     .pdf-page:last-of-type { page-break-after: auto; break-after: auto; }
 }
-@page { size: auto; margin: 0; }
+@page { margin: 0; }
 </style>"#;
+
+/// Class of the text layer written by `overlay`, whose content is always escaped.
+pub(crate) const RESERVED_TEXT_CLASS: &str = r#"class="tx-t""#;
 
 pub struct PackOptions {
     pub jpeg_quality: u8,
@@ -162,7 +166,7 @@ pub fn assemble_chunks(
         for m in style_re.find_iter(&raw) {
             hoisted_styles.push(m.as_str().to_string());
         }
-        raw = style_re.replace_all(&raw, "").to_string();
+        raw = style_re.replace_all(&raw, "").replace(RESERVED_TEXT_CLASS, "");
 
         for cap in section_re.captures_iter(&raw) {
             if let Ok(p) = cap[1].parse::<u32>() {
@@ -285,8 +289,9 @@ fn embed_images_base64(
         let img_path = base_dir.join(src);
         if img_path.exists() {
             let raw_bytes = std::fs::read(&img_path)?;
-            let (final_bytes, mime) =
-                optimize_image_bytes(&raw_bytes, &img_path, jpeg_quality, max_width);
+            // A page background carries the whole page, so it needs more pixels than a figure.
+            let limit = if max_width > 0 && prefix.contains("tx-bg") { max_width.max(2000) } else { max_width };
+            let (final_bytes, mime) = optimize_image_bytes(&raw_bytes, &img_path, jpeg_quality, limit);
             if raw_bytes.len() > final_bytes.len() {
                 saved_bytes += raw_bytes.len() - final_bytes.len();
             }
@@ -446,7 +451,10 @@ pub fn run_auto_qa(html: &str, embedded_images: usize, saved_bytes: usize) -> Re
             issues.push("QA#6: Cấm thẻ <script> ngoài MathJax 3.2.2 CDN.".to_string());
         }
     }
-    if Regex::new(r"(?i)\son[a-z]+\s*=")?.is_match(html) {
+    // Our own text layer is escaped plain text, where "only = 5" is not an attribute. Sections
+    // written by an LLM may not use its class (see `RESERVED_TEXT_CLASS`).
+    let own_text = Regex::new(&format!(r#"(<div {RESERVED_TEXT_CLASS} style="[^"<>]*">)[^<]*</div>"#))?;
+    if Regex::new(r"(?i)\son[a-z]+\s*=")?.is_match(&own_text.replace_all(html, "$1</div>")) {
         issues.push("QA#6: Phát hiện thuộc tính sự kiện on* không an toàn.".to_string());
     }
     if has_latex {
@@ -558,6 +566,21 @@ body { font-family: var(--font-sans); }
 </html>"#;
         let report = run_auto_qa(html, 0, 0).unwrap();
         assert!(report.passed, "Issues: {:?}", report.issues);
+    }
+
+    #[test]
+    fn event_attributes_are_caught_but_translated_prose_is_not() {
+        let page = |inner: &str| {
+            format!(
+                "<html><head><style>html {{ font-size: 18px; }} body {{ font-family: 'Inter'; }}</style></head>\
+                 <body><section id=\"pdf-page-1\" class=\"pdf-page\">{inner}</section></body></html>"
+            )
+        };
+        let issues = |inner: &str| run_auto_qa(&page(inner), 0, 0).unwrap().issues;
+        assert!(issues(r#"<div class="tx-t" style="left:1pt">rate only = 5</div>"#).is_empty());
+        assert!(!issues(r#"<p onclick="x()">a</p>"#).is_empty());
+        assert!(!issues(r#"<div class="tx-t" style="left:1pt"><b onclick="x()">a</b></div>"#).is_empty());
+        assert!(!issues(r#"<div class="tx-t" onclick="x()">a</div>"#).is_empty());
     }
 
     #[test]

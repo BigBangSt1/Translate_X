@@ -8,6 +8,10 @@ Tiếng Việt thường dài hơn tiếng Anh **~15–25%** và có dấu thanh
 
 Theo cách làm của **Luka-Loop** (`skill-luka-loop`), Translate_X giải quyết bài toán qua **6 pha tách biệt**, xuất ra **HTML tự chứa chuẩn in ấn** và hỗ trợ **xuất thẳng ra PDF** bằng Microsoft Edge headless (có sẵn trên Windows 10/11).
 
+Tệp PDF gốc không bao giờ bị sửa. Có hai cách dựng trang dịch:
+- **Vision**: LLM nhìn ảnh trang và dựng lại HTML.
+- **Tiết kiệm token**: LLM chỉ dịch chữ. Trang gốc (đã ẩn phần chữ được dịch) làm ảnh nền, bản dịch được đo và đặt vào đúng khung cũ, nên giữ hình, bảng và cột mà không tốn thêm token. Xem mục 3 của [05_REVIEW_UI.md](./05_REVIEW_UI.md).
+
 ## 2. Sơ đồ luồng xử lý 6 pha
 
 ```mermaid
@@ -27,6 +31,22 @@ flowchart TD
     J -- Không --> L["Hoàn tất"]
     K --> L
 ```
+
+Sơ đồ trên là luồng chạy một mạch của lệnh `translate` (CLI). Giao diện Windows đi theo từng trang để người dùng duyệt trước khi xuất:
+
+```mermaid
+flowchart LR
+    O["Mở PDF\n(0 token)"] --> R["Review: trang gốc | trang dịch"]
+    R -->|Dịch trang này / các trang còn lại| T["LLM dịch"]
+    R -->|Giữ nguyên gốc| R
+    R -->|Chat| C["LLM trả về phần cần sửa"]
+    T --> P["Edge headless chụp trang dịch"]
+    C --> P
+    P --> R
+    R -->|Xuất tệp, 0 token| X["Pha 4 + 5: HTML & PDF"]
+```
+
+Chi tiết: [05_REVIEW_UI.md](./05_REVIEW_UI.md).
 
 ## 3. Ánh xạ từ `skill-luka-loop` sang Rust
 

@@ -9,7 +9,7 @@ use crate::glossary::Glossary;
 use crate::html_packer::{assemble_chunks, pack_and_qa, sanitize_ascii_slug, PackOptions};
 use crate::layout_ir::{
     build_batch_translation_prompt, extract_layout_ir, parse_batch_translation_reply,
-    render_ir_to_html, TransBatchItem,
+    render_backgrounds, render_ir_to_html, translation_batches, TransBatchItem,
 };
 use crate::llm_client::{ImageInput, LlmClient};
 use crate::models::{PipelineEvent, PipelineStage, QaReport, LONG_DOC_THRESHOLD_PAGES};
@@ -81,8 +81,7 @@ impl TranslationPipeline {
 
         let pdf_owned = pdf_path.to_path_buf();
         let assets_owned = assets_dir.clone();
-        let dpi = self.cfg.dpi;
-        let mut ir = tokio::task::spawn_blocking(move || extract_layout_ir(&pdf_owned, &assets_owned, dpi))
+        let mut ir = tokio::task::spawn_blocking(move || extract_layout_ir(&pdf_owned, &assets_owned))
             .await
             .map_err(|e| crate::error::TranslateError::PdfEngine(format!("Task join error: {e}")))??;
 
@@ -132,8 +131,7 @@ impl TranslationPipeline {
                 })
                 .collect();
 
-            // Send in sub-batches of up to 25 blocks to keep JSON replies crisp & reliable
-            for chunk in items.chunks(25) {
+            for chunk in translation_batches(&items) {
                 let prompt = build_batch_translation_prompt(chunk, &glossary.to_markdown());
                 let raw = llm
                     .generate(
@@ -159,7 +157,7 @@ impl TranslationPipeline {
             PipelineEvent::new(
                 PipelineStage::BuildingLayout,
                 0.84,
-                "Pha 3 (0 token): Rust đang dựng bố cục HTML/CSS từ IR...",
+                "Pha 3 (0 token): Đang đặt bản dịch vào đúng vị trí trên nền trang gốc...",
             ),
         );
         let stem = pdf_path
@@ -168,6 +166,11 @@ impl TranslationPipeline {
             .unwrap_or("document");
         let slug = sanitize_ascii_slug(stem, 55);
         let draft_html = base_work.join("draft.html");
+        let (pdf_owned, base_owned) = (pdf_path.to_path_buf(), base_work.clone());
+        let numbers: Vec<u32> = ir.pages.iter().map(|p| p.page).collect();
+        tokio::task::spawn_blocking(move || render_backgrounds(&pdf_owned, &base_owned, &numbers))
+            .await
+            .map_err(|e| crate::error::TranslateError::PdfEngine(format!("Task join error: {e}")))??;
         let html = render_ir_to_html(&ir, &slug);
         tokio::fs::write(&draft_html, html).await?;
 

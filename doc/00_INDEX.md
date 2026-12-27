@@ -10,6 +10,7 @@
 | [02_CODE_STRUCTURE.md](./02_CODE_STRUCTURE.md) | Sơ đồ cây thư mục, trách nhiệm từng crate/module & dependency |
 | [03_LUKA_LOOP_RULES.md](./03_LUKA_LOOP_RULES.md) | Quy tắc bất biến: dịch sát nghĩa, thuật ngữ lũy tiến, tag trung gian, layout CSS & 9 cổng Auto-QA |
 | [04_BUILD_WINDOWS.md](./04_BUILD_WINDOWS.md) | Cài đặt Rust/MSVC/PDFium trên Windows, lệnh build CLI/GUI & cấu hình API |
+| [05_REVIEW_UI.md](./05_REVIEW_UI.md) | Màn hình review song song trang gốc/trang dịch, chat sửa bản dịch, phiên làm việc & xuất tệp |
 
 ## Nguyên tắc quản lý code & tài liệu
 1. Mọi thay đổi về quy trình dịch, prompt, định dạng tag trung gian hoặc cổng Auto-QA phải cập nhật đồng bộ trong `doc/` và `prompts/`.

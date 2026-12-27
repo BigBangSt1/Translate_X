@@ -14,7 +14,7 @@
 
 Chương trình tìm `pdfium.dll` lần lượt ở: thư mục chứa `.exe`, thư mục hiện hành, rồi thư viện hệ thống (`PATH`). Nếu thiếu, chương trình báo lỗi `Không tìm thấy pdfium.dll cạnh tệp thực thi hoặc trong PATH`.
 
-Khi đã đủ 3 tệp, nháy đúp `translate_x_gui.exe` là chạy.
+Khi đã đủ 3 tệp, nháy đúp `translate_x_gui.exe` là chạy. Mở PDF bằng nút "Mở PDF...", kéo thả vào cửa sổ, hoặc `translate_x_gui.exe tai_lieu.pdf`. Xem trước trang dịch và xuất PDF cần Microsoft Edge (có sẵn trên Windows 10/11) hoặc Chrome.
 
 ## 2. Build `.exe` từ WSL (`Ubuntu-24.04`)
 

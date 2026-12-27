@@ -193,9 +193,11 @@ async fn main() -> Result<()> {
         }
         Commands::ExtractIr { pdf, out_dir } => {
             use translate_x_core::html_packer::sanitize_ascii_slug;
-            use translate_x_core::layout_ir::{extract_layout_ir, render_ir_to_html};
+            use translate_x_core::layout_ir::{extract_layout_ir, render_backgrounds, render_ir_to_html};
             let assets_dir = out_dir.join("assets");
-            let ir = extract_layout_ir(&pdf, &assets_dir, 180)?;
+            let ir = extract_layout_ir(&pdf, &assets_dir)?;
+            let numbers: Vec<u32> = ir.pages.iter().map(|p| p.page).collect();
+            render_backgrounds(&pdf, &out_dir, &numbers)?;
             let total_blocks: usize = ir.pages.iter().map(|p| p.blocks.len()).sum();
             let total_figs: usize = ir.pages.iter().map(|p| p.figures.len()).sum();
             let slug = sanitize_ascii_slug(

@@ -3901,6 +3901,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.24",
  "tokio",
+ "ttf-parser",
  "walkdir",
 ]
 

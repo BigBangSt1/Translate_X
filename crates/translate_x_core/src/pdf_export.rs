@@ -20,6 +20,20 @@ pub fn find_chromium_browser() -> Option<PathBuf> {
     None
 }
 
+/// `file:///` URL of an existing file. Characters with a meaning in URLs are escaped, so folders
+/// such as `C# notes` or `100%` work too.
+pub(crate) fn file_url(path: &Path) -> Result<String> {
+    let abs = std::fs::canonicalize(path)?;
+    let abs = abs.to_string_lossy();
+    let clean = abs.strip_prefix(r"\\?\").unwrap_or(&abs);
+    let escaped = clean
+        .replace('\\', "/")
+        .replace('%', "%25")
+        .replace('#', "%23")
+        .replace('?', "%3F");
+    Ok(format!("file:///{}", escaped.trim_start_matches('/')))
+}
+
 /// Exports a self-contained HTML file to PDF using Edge/Chrome headless printing
 /// so that each `.pdf-page` renders at its exact on-screen size.
 pub async fn export_html_to_pdf(html_path: &Path, pdf_out: &Path) -> Result<PathBuf> {
@@ -41,17 +55,21 @@ pub async fn export_html_to_pdf(html_path: &Path, pdf_out: &Path) -> Result<Path
         }
     }
 
-    let abs_html = std::fs::canonicalize(html_path)?;
-    let abs_str = abs_html.to_string_lossy();
-    let clean_path = abs_str.strip_prefix(r"\\?\").unwrap_or(&abs_str);
-    let file_url = format!("file:///{}", clean_path.replace('\\', "/"));
+    let file_url = file_url(html_path)?;
 
-    let pdf_arg = format!("--print-to-pdf={}", pdf_out.to_string_lossy());
+    // The browser resolves relative paths against its own directory, not ours.
+    let pdf_abs = std::path::absolute(pdf_out)?;
+    let pdf_arg = format!("--print-to-pdf={}", pdf_abs.to_string_lossy());
+    // A profile of our own: works while the user's browser is open and leaves their data alone.
+    let profile = std::env::temp_dir().join("translate_x_export_profile");
+    let profile_arg = format!("--user-data-dir={}", profile.display());
     let output = Command::new(&browser)
         .args([
             "--headless=new",
             "--disable-gpu",
             "--no-pdf-header-footer",
+            "--no-first-run",
+            &profile_arg,
             &pdf_arg,
             &file_url,
         ])
