@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/translate_x_core",
+    "crates/translate_x_cli",
+    "crates/translate_x_gui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Translate_X"]
+license = "MIT"

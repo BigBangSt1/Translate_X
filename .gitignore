@@ -1,0 +1,7 @@
+/target
+/work
+/output
+translate_x_config.json
+*.log
+.DS_Store
+Thumbs.db
