@@ -1,6 +1,7 @@
 /target
 /work
 /output
+/dist
 translate_x_config.json
 *.log
 .DS_Store
