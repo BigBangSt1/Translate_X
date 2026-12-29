@@ -5,12 +5,13 @@
 `dist/` **không nằm trong git**: sau khi clone, bạn phải tự tạo thư mục này với đủ 3 tệp:
 - `translate_x_gui.exe` — Giao diện Windows (đã nhúng font `NotoSans-Regular.ttf` hiển thị đủ tiếng Việt). Tự build theo mục 2.
 - `translate_x_cli.exe` — Dòng lệnh (`init-config`, `translate`, `pack`, `export-pdf`, `extract`). Tự build theo mục 2.
-- `pdfium.dll` — Engine PDF native cho Rust (`pdfium-render`). Tự tải theo hướng dẫn dưới đây.
+- `pdfium.dll` — Engine PDF native cho Rust (`pdfium-render`). Có sẵn trong repo tại `third_party/pdfium/bin/`.
 
-### Tải `pdfium.dll`
+### `pdfium.dll`
 
-1. Tải [pdfium-win-x64.tgz (bản `chromium/8230`)](https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-win-x64.tgz) từ dự án [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries). Dự án đang dùng PDFium `162.0.8230.0` (x64).
-2. Giải nén, chép `bin\pdfium.dll` vào `dist\`, cạnh các tệp `.exe`.
+Repo đã kèm PDFium `162.0.8230.0` (x64) tại `third_party/pdfium/bin/pdfium.dll`, lấy từ [bblanchon/pdfium-binaries, bản `chromium/8230`](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F8230). Lệnh build ở mục 2 chép nó vào `dist\`, cạnh các tệp `.exe`. Giấy phép của gói nằm ở `third_party/pdfium/LICENSE` và `third_party/pdfium/licenses/`; khi phát hành `dist\` cho người khác, hãy gửi kèm các tệp này.
+
+Muốn đổi phiên bản: tải `pdfium-win-x64.tgz` của bản mới, rồi thay `bin/pdfium.dll`, `LICENSE`, `VERSION` và `licenses/` trong `third_party/pdfium/`.
 
 Chương trình tìm `pdfium.dll` lần lượt ở: thư mục chứa `.exe`, thư mục hiện hành, rồi thư viện hệ thống (`PATH`). Nếu thiếu, chương trình báo lỗi `Không tìm thấy pdfium.dll cạnh tệp thực thi hoặc trong PATH`.
 
@@ -31,9 +32,10 @@ CARGO_TARGET_DIR=$HOME/.cache/translate_x_target \
 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
 cargo build --target x86_64-pc-windows-gnu --release -p translate_x_cli -p translate_x_gui
 
-# Tạo dist/ nếu chưa có, rồi chép .exe vào (đặt cạnh pdfium.dll)
+# Tạo dist/ nếu chưa có, rồi chép .exe và pdfium.dll vào
 mkdir -p dist
 cp $HOME/.cache/translate_x_target/x86_64-pc-windows-gnu/release/translate_x_*.exe dist/
+cp third_party/pdfium/bin/pdfium.dll dist/
 ```
 
 ## 3. Sử dụng nhanh

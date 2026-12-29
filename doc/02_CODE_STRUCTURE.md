@@ -12,6 +12,7 @@ Translate_X/
 │   ├── 03_LUKA_LOOP_RULES.md
 │   ├── 04_BUILD_WINDOWS.md
 │   └── 05_REVIEW_UI.md
+├── third_party/pdfium/         # pdfium.dll (x64) và giấy phép, chép vào dist/ khi build
 ├── prompts/                    # Bộ prompt chuẩn nhúng vào binary qua include_str!
 │   ├── si_translation.md       # Quy tắc dịch học thuật thuần ngữ nghĩa (Anh -> Việt)
 │   ├── si_layout.md            # Quy tắc dàn trang HTML/CSS cô lập từng trang
