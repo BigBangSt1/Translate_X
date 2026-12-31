@@ -38,7 +38,42 @@ cp $HOME/.cache/translate_x_target/x86_64-pc-windows-gnu/release/translate_x_*.e
 cp third_party/pdfium/bin/pdfium.dll dist/
 ```
 
-## 3. Sử dụng nhanh
+## 3. API key
+
+Key nằm trong tệp `.env`, cùng thư mục với `translate_x_config.json` (ứng dụng: thư mục đang chạy; bấm đúp `dist\translate_x_gui.exe` thì là `dist\`). Xem mẫu ở `.env.example`.
+
+| Nhà cung cấp | Tên biến |
+|---|---|
+| Gemini API | `GEMINI_API_KEY` |
+| OpenRouter | `OPENROUTER_API_KEY` |
+| OpenAI-compatible | `OPENAI_COMPATIBLE_API_KEY` |
+
+- Nhập key trong **Cài đặt** rồi bấm ra ngoài ô: ứng dụng ghi vào `.env`, giữ nguyên các dòng khác.
+- Thứ tự ưu tiên: `--api-key` (CLI), rồi `.env`, rồi biến môi trường cùng tên.
+- `translate_x_config.json` không còn lưu key. Key trong file cấu hình cũ được chuyển sang `.env` ở lần lưu đầu tiên của ứng dụng.
+- Tệp `.env` phải ở dạng UTF-8 và không được commit.
+
+## 4. Sách scan
+
+Chữ của trang scan là chữ nhận dạng từ ảnh, ký hiệu toán thường bị sai. Ở chế độ Tiết kiệm token:
+
+- Khi dịch trang scan, ảnh trang được gửi kèm để LLM đối chiếu và sửa ký hiệu (tốn thêm token). Tắt trong **Cài đặt**, hoặc đặt `check_scans_with_image` là `false` trong `translate_x_config.json`, nếu model chỉ đọc được chữ.
+- Công thức đứng riêng một dòng không được gửi đi dịch; trang dịch giữ nguyên ảnh công thức gốc.
+- Trang đã dịch trước đó cần bấm **Dịch lại** để được sửa ký hiệu.
+
+## 5. Thư mục lưu
+
+Bản xuất và phiên dịch được ghi vào **Thư mục lưu** (mặc định `output`). Thư mục chọn trong **Cài đặt** được ghi vào `translate_x_config.json`. Bản dịch làm trước đó không bị chuyển đi: khi mở lại tài liệu, ứng dụng tìm ở thư mục hiện tại trước, rồi đến các thư mục đã chọn trước đây.
+
+## 6. Dịch và xuất theo trang
+
+- **Dịch:** "Dịch trang này", "Dịch N trang còn lại", hoặc "Dịch theo trang..." với danh sách như `5` hay `8-12, 20`.
+- **Dừng dịch:** bỏ ngay trang đang dịch dở, giữ các trang đã xong. Yêu cầu đã gửi đi vẫn có thể bị nhà cung cấp tính token.
+- **Xuất tệp...:** các trang đã dịch (mặc định), trang đang xem, danh sách trang, hoặc cả cuốn. Xuất một phần thì tên tệp ghi số trang, ví dụ `sach_layout_vi_trang_32.pdf`.
+- **Xem trên web:** mở trang đang xem trong trình duyệt, bản gốc và bản dịch cạnh nhau, có số đoạn, không xuất tệp (ghi `view.html` trong thư mục phiên). Phóng to bằng Ctrl và +. Sửa bản dịch xong thì bấm lại.
+- **Sách dài:** Edge hết bộ nhớ nếu in cả cuốn một lần, nên PDF được in theo từng phần (khoảng 100 MB HTML) rồi ghép bằng PDFium.
+
+## 7. Sử dụng nhanh
 
 ```powershell
 # Tạo file cấu hình mẫu

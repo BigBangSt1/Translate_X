@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use tokio::sync::mpsc;
 use translate_x_core::html_packer::{pack_and_qa, PackOptions};
 use translate_x_core::pdf_export::export_html_to_pdf;
-use translate_x_core::{AppConfig, LayoutMode, LlmProvider, TranslationPipeline};
+use translate_x_core::{AppConfig, LayoutMode, TranslationPipeline};
 
 #[derive(Parser)]
 #[command(
@@ -102,22 +102,9 @@ async fn main() -> Result<()> {
                 "vision" | "luka" => LayoutMode::VisionLukaLoop,
                 _ => LayoutMode::TokenSaver,
             };
+            cfg.load_api_key(&config.with_file_name(translate_x_core::ENV_FILE))?;
             if let Some(k) = api_key {
                 cfg.api_key = k;
-            } else if cfg.api_key.trim().is_empty() {
-                match cfg.provider {
-                    LlmProvider::Gemini => {
-                        if let Ok(env_key) = std::env::var("GEMINI_API_KEY") {
-                            cfg.api_key = env_key;
-                        }
-                    }
-                    LlmProvider::OpenRouter => {
-                        if let Ok(env_key) = std::env::var("OPENROUTER_API_KEY") {
-                            cfg.api_key = env_key;
-                        }
-                    }
-                    LlmProvider::OpenAiCompatible => {}
-                }
             }
             if let Some(m) = model {
                 cfg.model = m;

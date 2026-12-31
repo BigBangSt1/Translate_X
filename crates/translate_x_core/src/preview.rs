@@ -4,12 +4,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::error::{Result, TranslateError};
 use crate::overlay::section_size;
-use crate::pdf_export::{file_url, find_chromium_browser};
+use crate::pdf_export::{browser_command, file_url, find_chromium_browser};
 use crate::review::{content_hash, wrap_document};
 
 /// CSS width of the page itself (see `prompts/theme_base.css`), without the canvas around it.
@@ -41,10 +40,15 @@ const PREVIEW_HEAD: &str = r#"<meta http-equiv="Content-Security-Policy" content
 <style>
 body { padding: 0 !important; background: #fff !important; }
 .pdf-page { position: relative; margin: 0 !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
+#tx-end { height: 6px; background: #ff00ff; }
+</style>
+"#;
+
+/// Look of the "đoạn N" numbers beside a translated page.
+pub(crate) const MARKER_STYLE: &str = r#"<style>
 .rv-n { white-space: nowrap; position: absolute; left: 12px; width: 26px; margin-top: 0.3em; text-align: center; text-indent: 0; font: 600 13px/18px 'Segoe UI', sans-serif; color: #1d4ed8; background: #dbeafe; border-radius: 9px; }
 .tx-page .rv-n { left: auto; right: 100%; top: 0; width: auto; min-width: 14px; margin: 0 2px 0 0; padding: 0 2px; font: 600 12px/15px 'Segoe UI', sans-serif; opacity: 0.85; border-radius: 6px; }
 .tx-page .rv-n.tx-tight { color: #9a3412; background: #fed7aa; }
-#tx-end { height: 6px; background: #ff00ff; }
 </style>
 "#;
 
@@ -70,7 +74,7 @@ pub async fn render_section_preview(
     // The HTML sits in the session directory so relative image paths resolve.
     let html_path = session_dir.join("preview.html");
     let html = wrap_document("preview", &format!("{section_html}<div id=\"tx-end\"></div>\n"))
-        .replacen("</head>", &format!("{PREVIEW_HEAD}</head>"), 1);
+        .replacen("</head>", &format!("{PREVIEW_HEAD}{MARKER_STYLE}</head>"), 1);
     tokio::fs::write(&html_path, &html).await?;
 
     let shot = out_dir.join("shot.png");
@@ -105,7 +109,7 @@ async fn screenshot(html: &Path, png: &Path, size: (u32, u32), scale: u32, has_m
     let profile = std::env::temp_dir().join("translate_x_preview_profile");
     // The browser resolves relative output paths against its own directory.
     let png_abs = std::path::absolute(png)?;
-    let mut cmd = Command::new(browser);
+    let mut cmd = browser_command(&browser);
     cmd.args(["--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run"])
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg(format!("--force-device-scale-factor={scale}"))

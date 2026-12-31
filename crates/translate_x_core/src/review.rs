@@ -8,13 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::html_packer::{run_auto_qa, sanitize_ascii_slug, RESERVED_TEXT_CLASS};
-use crate::layout_ir::{DocumentLayoutIR, PageLayoutIR};
+use crate::layout_ir::{DocumentLayoutIR, PageLayoutIR, TextBlock};
 use crate::overlay;
 use crate::prompts::build_theme_head;
+use crate::review_ops::page_ranges;
 
 /// Version 2 stores where each text block sits on the page. Raise it whenever `page_layout` cuts
 /// pages differently: background pictures are rendered later and must match the stored blocks.
-const SESSION_VERSION: u32 = 2;
+const SESSION_VERSION: u32 = 3;
 const SESSION_FILE: &str = "session.json";
 /// Oldest undo steps are dropped beyond this, so `session.json` stays bounded.
 const MAX_UNDO_STEPS: usize = 100;
@@ -373,11 +374,13 @@ impl ReviewSession {
             .collect()
     }
 
-    /// Full export document. Image paths are relative to the session directory.
-    pub fn document_html(&self, title_ascii: &str) -> String {
+    /// Export document of all pages, or of the pages in `only`. Image paths are relative to the
+    /// session directory.
+    pub fn document_html(&self, title_ascii: &str, only: Option<&[u32]>) -> String {
         let body: String = self
             .pages
             .iter()
+            .filter(|p| only.is_none_or(|pages| pages.contains(&p.number())))
             .map(|p| {
                 if p.exports_translation() {
                     p.translated_section(false)
@@ -405,15 +408,30 @@ impl ReviewSession {
         Ok(session)
     }
 
-    /// Takes over what still applies from a session saved before blocks had positions: terms,
-    /// decisions, chat and Vision pages. Its text translations belong to differently cut blocks.
+    /// Takes over what still applies from a session saved by an earlier version: terms,
+    /// decisions, chat, Vision pages and the translations of pages whose blocks are unchanged.
     pub(crate) fn adopt(&mut self, old: Self) {
+        // Version 1 blocks had no positions and were cut quite differently.
+        let comparable = old.version >= 2;
+        let mut redo = Vec::new();
         for old_page in old.pages {
-            if let Some(page) = self.page_mut(old_page.number()) {
-                page.decision = old_page.decision;
-                page.content.vision_html = old_page.content.vision_html;
+            let number = old_page.number();
+            let Some(page) = self.page_mut(number) else { continue };
+            page.decision = old_page.decision;
+            let texts = |blocks: &[TextBlock]| blocks.iter().map(|b| b.text.clone()).collect::<Vec<_>>();
+            if comparable && texts(&page.source.blocks) == texts(&old_page.source.blocks) {
+                page.content = old_page.content;
+                continue;
             }
+            if old_page.content.vision_html.is_none() && !old_page.content.translations.is_empty() {
+                redo.push(number);
+            }
+            page.content.vision_html = old_page.content.vision_html;
         }
+        let redo = match redo.is_empty() {
+            true => String::new(),
+            false => format!(" Các trang bị đổi nên cần dịch lại: trang {}.", page_ranges(&redo, ", ")),
+        };
         self.terms = old.terms;
         self.chat = old.chat;
         for entry in &mut self.chat {
@@ -422,8 +440,8 @@ impl ReviewSession {
         self.chat.push(ChatEntry::new(
             ChatRole::Assistant,
             format!(
-                "Phiên này được tạo lại để giữ đúng bố cục trang gốc. Thuật ngữ, lựa chọn từng trang và \
-                 trao đổi cũ được giữ; các trang dịch ở chế độ Tiết kiệm token cần dịch lại. Phiên cũ còn ở: {}",
+                "Bố cục các trang vừa được đọc lại chính xác hơn. Thuật ngữ, lựa chọn từng trang, trao đổi \
+                 và bản dịch của những trang không đổi được giữ.{redo} Phiên cũ còn ở: {}",
                 old.dir.display()
             ),
         ));
@@ -589,9 +607,9 @@ pub(crate) mod tests {
         let mut s = session(Path::new("x"));
         s.page_mut(1).unwrap().content = translated(&[(1, "Mô hình chạy.")]);
         s.page_mut(1).unwrap().decision = PageDecision::KeepOriginal;
-        assert!(!s.document_html("d").contains("Mô hình chạy."));
+        assert!(!s.document_html("d", None).contains("Mô hình chạy."));
         s.page_mut(1).unwrap().decision = PageDecision::Translate;
-        assert!(s.document_html("d").contains("Mô hình chạy."));
+        assert!(s.document_html("d", None).contains("Mô hình chạy."));
     }
 
     #[test]
@@ -665,7 +683,7 @@ pub(crate) mod tests {
     fn export_uses_translation_or_original_image_without_markers() {
         let mut s = session(Path::new("x"));
         s.page_mut(1).unwrap().content = translated(&[(1, "Mô hình <b> chạy."), (2, "Đoạn hai.")]);
-        let html = s.document_html("demo");
+        let html = s.document_html("demo", None);
         assert!(html.contains("Mô hình &lt;b&gt; chạy."));
         assert!(!html.contains("rv-n"));
         assert!(html.contains("pages/page_2.png"));
@@ -731,6 +749,32 @@ pub(crate) mod tests {
         assert_eq!(s.page(3).unwrap().decision, PageDecision::KeepOriginal);
         assert!(!s.page(1).unwrap().is_translated());
         assert!(s.chat.last().unwrap().text.contains("cần dịch lại"));
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn rereading_the_layout_keeps_translations_of_unchanged_pages() {
+        let out = temp_dir("reread");
+        let pdf = Path::new("demo.pdf");
+        let (dir, ..) = ReviewSession::find_or_reserve(&out, pdf, "h1");
+        let mut old = session(&dir);
+        for n in [1, 2] {
+            old.page_mut(n).unwrap().content = translated(&[(1, "Cũ")]);
+        }
+        old.save().unwrap();
+        let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(SESSION_FILE)).unwrap()).unwrap();
+        raw["version"] = 2.into();
+        std::fs::write(dir.join(SESSION_FILE), raw.to_string()).unwrap();
+
+        let (new_dir, current, older) = ReviewSession::find_or_reserve(&out, pdf, "h1");
+        assert!(current.is_none(), "an older layout must be read again");
+        let mut s = session(&new_dir);
+        s.page_mut(2).unwrap().source = source_page(2, &["Another model, read whole."]);
+        s.adopt(older.expect("old session is found"));
+        assert_eq!(s.page(1).unwrap().block_text(1), Some("Cũ"));
+        assert!(!s.page(2).unwrap().is_translated());
+        let note = &s.chat.last().unwrap().text;
+        assert!(note.contains("cần dịch lại: trang 2."), "{note}");
         std::fs::remove_dir_all(&out).unwrap();
     }
 

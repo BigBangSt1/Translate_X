@@ -3,6 +3,8 @@
 /output
 /dist
 translate_x_config.json
+.env
+.env.tmp
 *.log
 .DS_Store
 Thumbs.db

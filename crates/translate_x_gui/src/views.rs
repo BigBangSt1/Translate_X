@@ -2,9 +2,10 @@
 
 use eframe::egui::{self, Color32, RichText};
 use translate_x_core::review::{ChatEntry, ChatRole, PageDecision, ReviewPage, ReviewSession};
-use translate_x_core::{LayoutMode, LlmProvider};
+use translate_x_core::review_ops::{page_ranges, parse_page_list};
+use translate_x_core::{LayoutMode, LlmProvider, ENV_FILE};
 
-use crate::app::{shorten, Action, ImageKey, ImageState, Shared, TranslateXApp};
+use crate::app::{shorten, Action, ExportScope, ImageKey, ImageState, Shared, TranslateXApp};
 
 const ZOOM_STEPS: [f32; 6] = [1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
 const MAX_DIFFS_SHOWN: usize = 4;
@@ -25,15 +26,23 @@ impl TranslateXApp {
         }
         egui::CentralPanel::default().show(ctx, |ui| match &s.session {
             Some(session) => self.review(ui, s, session, preview, actions),
-            None => empty_state(ui, s.opening, actions),
+            None => {
+                let error = s.status_is_error.then_some(s.status.as_str());
+                empty_state(ui, s.opening, error, actions)
+            }
         });
         self.settings_window(ctx, s, actions);
+        if let Some(session) = &s.session {
+            self.translate_pages_window(ctx, s, session, actions);
+            self.export_window(ctx, s, session, actions);
+        }
         self.page_shortcuts(ctx, actions);
     }
 
     fn page_shortcuts(&self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         // Buttons keep the focus after a click, so only real text input blocks the shortcuts.
-        if self.show_settings || ctx.memory(|m| m.has_focus(chat_text_id())) {
+        let typing = self.show_settings || self.show_export || self.show_translate_pages;
+        if typing || ctx.memory(|m| m.has_focus(chat_text_id())) {
             return;
         }
         ctx.input(|i| {
@@ -65,7 +74,16 @@ impl TranslateXApp {
                     self.page_navigation(ui, session.total_pages(), actions);
                     ui.separator();
                     translate_remaining_button(ui, s, session, actions);
-                    export_button(ui, s, session, actions);
+                    self.translate_pages_button(ui, s);
+                    ui.separator();
+                    self.export_button(ui, s, session);
+                    if ui
+                        .button("Xem trên web")
+                        .on_hover_text("Mở trang đang xem trong trình duyệt: bản gốc và bản dịch cạnh nhau, không cần xuất tệp")
+                        .clicked()
+                    {
+                        actions.push(Action::ViewOnWeb(self.page));
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.selectable_label(self.show_settings, "Cài đặt").clicked() {
@@ -358,7 +376,7 @@ impl TranslateXApp {
                 actions.push(Action::SendChat);
             }
             if s.chatting && s.batch.is_none() && self.chat_whole_document && ui.button("Dừng").clicked() {
-                actions.push(Action::Stop);
+                actions.push(Action::StopChat);
             }
         });
         ui.add_space(4.0);
@@ -380,6 +398,10 @@ impl TranslateXApp {
                             ui.selectable_value(&mut self.cfg.layout_mode, mode, mode_label(mode));
                         }
                     });
+                if self.cfg.layout_mode == LayoutMode::TokenSaver {
+                    ui.checkbox(&mut self.cfg.check_scans_with_image, "Trang scan: gửi kèm ảnh để sửa ký hiệu")
+                        .on_hover_text("Tốn thêm token. Bỏ chọn nếu model chỉ đọc được chữ.");
+                }
 
                 ui.label("Nhà cung cấp:");
                 egui::ComboBox::from_id_salt("provider_combo")
@@ -391,23 +413,24 @@ impl TranslateXApp {
                             LlmProvider::OpenRouter,
                             LlmProvider::OpenAiCompatible,
                         ] {
-                            let (label, base_url, model) = provider_defaults(provider);
-                            if ui
-                                .selectable_value(&mut self.cfg.provider, provider, label)
-                                .clicked()
-                            {
-                                self.cfg.base_url = base_url.to_string();
-                                self.cfg.model = model.to_string();
+                            let selected = self.cfg.provider == provider;
+                            if ui.selectable_label(selected, provider_defaults(provider).0).clicked() {
+                                actions.push(Action::PickProvider(provider));
                             }
                         }
                     });
 
                 ui.label("API Key:");
-                ui.add(
+                let key_field = ui.add(
                     egui::TextEdit::singleline(&mut self.cfg.api_key)
                         .password(true)
                         .desired_width(f32::INFINITY),
                 );
+                if key_field.lost_focus() {
+                    actions.push(Action::SaveConfig);
+                }
+                let variable = self.cfg.provider.key_variable();
+                note(ui, format!("Lưu trong tệp {ENV_FILE} với tên {variable}."));
                 ui.label("Base URL:");
                 ui.add(egui::TextEdit::singleline(&mut self.cfg.base_url).desired_width(f32::INFINITY));
                 ui.label("Model:");
@@ -421,10 +444,10 @@ impl TranslateXApp {
                         actions.push(Action::PickOutputDir);
                     }
                     if ui.button("Mở").clicked() {
-                        actions.push(Action::OpenPath(self.output_dir.clone()));
+                        actions.push(Action::OpenPath(self.cfg.output_dir.clone()));
                     }
                 });
-                note(ui, self.output_dir.display().to_string());
+                note(ui, self.cfg.output_dir.display().to_string());
 
                 ui.separator();
                 egui::CollapsingHeader::new("Nhật ký").show(ui, |ui| {
@@ -455,7 +478,7 @@ fn mode_label(mode: LayoutMode) -> &'static str {
 }
 
 /// Label, default base URL and default model.
-fn provider_defaults(provider: LlmProvider) -> (&'static str, &'static str, &'static str) {
+pub(crate) fn provider_defaults(provider: LlmProvider) -> (&'static str, &'static str, &'static str) {
     match provider {
         LlmProvider::Gemini => (
             "Gemini API",
@@ -495,9 +518,14 @@ fn translate_remaining_button(
     session: &ReviewSession,
     actions: &mut Vec<Action>,
 ) {
-    if s.batch.is_some() {
-        if ui.add_enabled(!s.stop_requested, egui::Button::new("Dừng dịch")).clicked() {
-            actions.push(Action::Stop);
+    if s.translating() {
+        let can_stop = s.stop_translation.as_ref().is_some_and(|stop| !*stop.borrow());
+        if ui
+            .add_enabled(can_stop, egui::Button::new("Dừng dịch"))
+            .on_hover_text("Bỏ trang đang dịch dở; các trang đã dịch xong được giữ")
+            .clicked()
+        {
+            actions.push(Action::StopTranslation);
         }
         return;
     }
@@ -508,7 +536,7 @@ fn translate_remaining_button(
         format!("Dịch {pending} trang còn lại")
     });
     if ui
-        .add_enabled(pending > 0 && !s.translating() && !s.chatting, button)
+        .add_enabled(pending > 0 && !s.chatting, button)
         .on_hover_text("Bỏ qua trang đã dịch và trang giữ nguyên gốc")
         .clicked()
     {
@@ -516,16 +544,112 @@ fn translate_remaining_button(
     }
 }
 
-fn export_button(ui: &mut egui::Ui, s: &Shared, session: &ReviewSession, actions: &mut Vec<Action>) {
-    let images = session.image_pages().len();
-    let any_translation = images < session.pages.len();
-    if ui
-        .add_enabled(any_translation && !s.busy(), egui::Button::new("Xuất tệp"))
-        .on_hover_text(format!("Xuất đúng bản đang xem, không dịch lại. {images} trang dùng ảnh gốc."))
-        .on_disabled_hover_text("Cần ít nhất một trang đã dịch và không có việc đang chạy")
-        .clicked()
-    {
-        actions.push(Action::Export);
+/// Text field for a list such as "5" or "8-12, 20", and the pages it names if it is valid.
+fn page_list_field(ui: &mut egui::Ui, text: &mut String, total: u32) -> Option<Vec<u32>> {
+    ui.add(egui::TextEdit::singleline(text).hint_text("vd: 5 hoặc 8-12, 20").desired_width(220.0));
+    match parse_page_list(text, total) {
+        Ok(pages) => Some(pages),
+        Err(e) => {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+            None
+        }
+    }
+}
+
+fn dialog(title: &str) -> egui::Window<'_> {
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 60.0])
+}
+
+impl TranslateXApp {
+    fn translate_pages_button(&mut self, ui: &mut egui::Ui, s: &Shared) {
+        let button = egui::Button::new("Dịch theo trang...");
+        if ui.add_enabled(!s.translating() && !s.chatting, button).clicked() {
+            self.translate_list = self.page.to_string();
+            self.show_translate_pages = true;
+        }
+    }
+
+    fn translate_pages_window(
+        &mut self,
+        ctx: &egui::Context,
+        s: &Shared,
+        session: &ReviewSession,
+        actions: &mut Vec<Action>,
+    ) {
+        let mut open = self.show_translate_pages;
+        let mut done = false;
+        dialog("Dịch theo trang").open(&mut open).show(ctx, |ui| {
+            ui.label("Trang cần dịch:");
+            let pages = page_list_field(ui, &mut self.translate_list, session.total_pages());
+            note(ui, "Bỏ qua trang đã dịch và trang giữ nguyên gốc.");
+            ui.add_space(6.0);
+            let ready = pages.is_some() && !s.translating() && !s.chatting;
+            if ui.add_enabled(ready, egui::Button::new("Dịch")).clicked() {
+                actions.extend(pages.map(Action::TranslatePages));
+                done = true;
+            }
+        });
+        self.show_translate_pages = open && !done;
+    }
+
+    fn export_button(&mut self, ui: &mut egui::Ui, s: &Shared, session: &ReviewSession) {
+        let any_translation = session.pages.iter().any(ReviewPage::exports_translation);
+        if ui
+            .add_enabled(any_translation && !s.busy(), egui::Button::new("Xuất tệp..."))
+            .on_hover_text("Chọn trang rồi xuất đúng bản đang xem, không dịch lại")
+            .on_disabled_hover_text("Cần ít nhất một trang đã dịch và không có việc đang chạy")
+            .clicked()
+        {
+            self.export_list = self.page.to_string();
+            self.show_export = true;
+        }
+    }
+
+    fn export_window(
+        &mut self,
+        ctx: &egui::Context,
+        s: &Shared,
+        session: &ReviewSession,
+        actions: &mut Vec<Action>,
+    ) {
+        let translated: Vec<u32> = session
+            .pages
+            .iter()
+            .filter(|p| p.exports_translation())
+            .map(ReviewPage::number)
+            .collect();
+        let total = session.total_pages();
+        let mut open = self.show_export;
+        let mut done = false;
+        dialog("Xuất tệp").open(&mut open).show(ctx, |ui| {
+            let scope = &mut self.export_scope;
+            let mut label = format!("Các trang đã dịch ({} trang", translated.len());
+            if !translated.is_empty() {
+                label = format!("{label}: {}", shorten(&page_ranges(&translated, ", "), 30));
+            }
+            ui.radio_value(scope, ExportScope::Translated, format!("{label})"));
+            ui.radio_value(scope, ExportScope::Current, format!("Trang đang xem (trang {})", self.page));
+            ui.radio_value(scope, ExportScope::All, format!("Cả cuốn ({total} trang, tệp rất lớn)"));
+            ui.radio_value(scope, ExportScope::Listed, "Các trang:");
+            // `None` in the outer option: nothing valid is chosen yet.
+            let pages: Option<Option<Vec<u32>>> = match self.export_scope {
+                ExportScope::Translated => (!translated.is_empty()).then(|| Some(translated.clone())),
+                ExportScope::Current => Some(Some(vec![self.page])),
+                ExportScope::All => Some(None),
+                ExportScope::Listed => page_list_field(ui, &mut self.export_list, total).map(Some),
+            };
+            note(ui, "Trang chưa dịch nằm trong phần chọn sẽ là ảnh trang gốc.");
+            ui.add_space(6.0);
+            let ready = pages.is_some() && !s.busy();
+            if ui.add_enabled(ready, egui::Button::new("Xuất")).clicked() {
+                actions.extend(pages.map(Action::Export));
+                done = true;
+            }
+        });
+        self.show_export = open && !done;
     }
 }
 
@@ -665,7 +789,7 @@ fn chat_entry(ui: &mut egui::Ui, entry: &ChatEntry, undoable: Option<u64>, actio
     });
 }
 
-fn empty_state(ui: &mut egui::Ui, opening: bool, actions: &mut Vec<Action>) {
+fn empty_state(ui: &mut egui::Ui, opening: bool, error: Option<&str>, actions: &mut Vec<Action>) {
     centered(ui, |ui| {
         if opening {
             ui.spinner();
@@ -674,6 +798,11 @@ fn empty_state(ui: &mut egui::Ui, opening: bool, actions: &mut Vec<Action>) {
         }
         ui.heading("Mở một PDF để bắt đầu");
         note(ui, "Kéo thả tệp vào đây, hoặc bấm nút bên dưới. Mở PDF chưa tốn token.");
+        // The status bar alone is easy to miss when a file is refused.
+        if let Some(error) = error {
+            ui.add_space(10.0);
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
         ui.add_space(10.0);
         if ui.add(egui::Button::new("Mở PDF...").min_size(egui::vec2(150.0, 34.0))).clicked() {
             actions.push(Action::PickPdf);

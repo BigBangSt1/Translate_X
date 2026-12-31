@@ -39,7 +39,8 @@ Translate_X/
 │   │       ├── review.rs       # Phiên review: quyết định từng trang, bản dịch, hoàn tác, thuật ngữ, lưu/nạp
 │   │       ├── review_chat.rs  # Prompt chat & đọc yêu cầu sửa do LLM trả về
 │   │       ├── review_ops.rs   # Mở phiên, dịch một trang, chạy chat, xuất tệp
-│   │       └── preview.rs      # Chụp HTML trang dịch thành PNG bằng Edge/Chrome headless
+│   │       ├── preview.rs      # Chụp HTML trang dịch thành PNG bằng Edge/Chrome headless
+│   │       └── web_view.rs     # Trang gốc và bản dịch cạnh nhau để xem trên trình duyệt
 │   ├── translate_x_cli/        # Ứng dụng dòng lệnh (clap)
 │   │   ├── Cargo.toml
 │   │   └── src/main.rs         # Lệnh: translate, pack, export-pdf, init-config
@@ -55,6 +56,7 @@ Translate_X/
 ## Trách nhiệm chính của từng module trong `translate_x_core`
 
 - **`config.rs`**: Quản lý cấu hình ứng dụng (`translate_x_config.json`), hỗ trợ Gemini & OpenAI-compatible, chọn độ phân giải render `dpi`, số trang mỗi khúc `max_chunk_pages`, bật/tắt dịch ảnh, tự động xuất PDF.
+- **`env_file.rs`**: Đọc và ghi API key trong tệp `.env`, giữ nguyên các dòng khác.
 - **`models.rs`**: Định nghĩa toàn bộ hợp đồng dữ liệu JSON tương thích với `manifest.json`, `plan.json` và báo cáo kiểm định `QaReport`.
 - **`glossary.rs`**: Đọc/ghi nối tiếp `work/glossary.md`, chỉ thêm mục mới (không ghi đè mục đã chốt), đếm số mục để báo cáo tiến độ.
 - **`chunker.rs`**: Tính toán các khoảng trang cân bằng sao cho mỗi khúc ≤ `max_pages` (mặc định 20), tự gán `lookahead_page = end_page + 1` cho mọi khúc trừ khúc cuối, phát hiện tài liệu có chứa LaTeX hay `[FIG-LABELS]`.

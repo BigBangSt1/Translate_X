@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// Maximum pages allowed per single PDF translation run (matches skill-luka-loop safety limit).
-pub const MAX_PAGES_LIMIT: u32 = 500;
+pub const MAX_PAGES_LIMIT: u32 = 1500;
 /// Maximum extracted figures allowed per single PDF translation run.
 pub const MAX_FIGURES_LIMIT: usize = 1000;
 /// Threshold above which documents are automatically processed in chunks (<= 20 pages each).

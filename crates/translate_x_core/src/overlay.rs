@@ -298,6 +298,18 @@ fn text_div(block: &TextBlock, number: Option<usize>) -> String {
         f.line_height,
         css_font(g.style.family),
     );
+    let marker = number.map_or(String::new(), |n| {
+        let tight = if f.scale < TIGHT_SCALE { " tx-tight" } else { "" };
+        format!("<span class=\"rv-n{tight}\">{n}</span>")
+    });
+    // Scanned text that was not changed (formulas, symbols) is already in the picture, drawn
+    // better than its recognised text can be typeset.
+    if block.cover.is_some() && text.trim() == block.text.trim() {
+        return match number {
+            Some(_) => format!("<div class=\"tx-t\" style=\"{css}\">{marker}</div>\n"),
+            None => String::new(),
+        };
+    }
     let mut out = String::new();
     if let Some([r, gr, b]) = block.cover {
         // The original text is part of a scanned picture: paint over it.
@@ -311,10 +323,6 @@ fn text_div(block: &TextBlock, number: Option<usize>) -> String {
         ));
         css.push_str(";z-index:1");
     }
-    let marker = number.map_or(String::new(), |n| {
-        let tight = if f.scale < TIGHT_SCALE { " tx-tight" } else { "" };
-        format!("<span class=\"rv-n{tight}\">{n}</span>")
-    });
     out.push_str(&format!("<div class=\"tx-t\" style=\"{css}\">{marker}{}</div>\n", text_html(text)));
     out
 }
@@ -458,6 +466,19 @@ mod tests {
         p.blocks[0].cover = Some([250, 250, 240]);
         let html = page_section(&p, true);
         assert!(html.contains("background:#fafaf0"));
+    }
+
+    #[test]
+    fn scanned_text_that_comes_back_unchanged_leaves_the_picture_alone() {
+        // A formula: the recognised text of a scan is often wrong, the picture is not.
+        let mut p = page(vec![block("y(T) = f h(T-t)", geometry(200.0, 1))]);
+        p.blocks[0].text = "y(T) = f h(T-t)".into();
+        p.blocks[0].cover = Some([250, 250, 240]);
+        let html = page_section(&p, true);
+        assert!(!html.contains("tx-c") && !html.contains("h(T-t)"), "{html}");
+        // The chat can still refer to it by number.
+        assert!(html.contains(">1</span>"));
+        assert!(!page_section(&p, false).contains("tx-t"));
     }
 
     #[test]

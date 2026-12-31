@@ -7,8 +7,9 @@ use crate::config::{AppConfig, LayoutMode};
 use crate::error::Result;
 use crate::glossary::Glossary;
 use crate::html_packer::{assemble_chunks, pack_and_qa, sanitize_ascii_slug, PackOptions};
+use crate::review_ops::{is_scanned_formula, request_translations, scan_picture};
 use crate::layout_ir::{
-    build_batch_translation_prompt, extract_layout_ir, parse_batch_translation_reply,
+    extract_layout_ir,
     render_backgrounds, render_ir_to_html, translation_batches, TransBatchItem,
 };
 use crate::llm_client::{ImageInput, LlmClient};
@@ -122,9 +123,11 @@ impl TranslationPipeline {
                 ),
             );
 
+            let picture = scan_picture(&self.cfg, &page.blocks, page.page, pdf_path, &base_work).await?;
             let items: Vec<TransBatchItem> = page
                 .blocks
                 .iter()
+                .filter(|b| !is_scanned_formula(b))
                 .map(|b| TransBatchItem {
                     id: b.id,
                     text: b.text.clone(),
@@ -132,15 +135,8 @@ impl TranslationPipeline {
                 .collect();
 
             for chunk in translation_batches(&items) {
-                let prompt = build_batch_translation_prompt(chunk, &glossary.to_markdown());
-                let raw = llm
-                    .generate(
-                        "Bạn là chuyên gia dịch thuật Anh–Việt học thuật. Chỉ trả về JSON mảng hợp lệ.",
-                        &prompt,
-                        &[],
-                    )
-                    .await?;
-                let replies = parse_batch_translation_reply(&raw)?;
+                let replies =
+                    request_translations(&llm, chunk, &glossary.to_markdown(), picture.as_ref()).await?;
                 let map: HashMap<u32, String> =
                     replies.into_iter().map(|r| (r.id, r.vi)).collect();
                 for block in page.blocks.iter_mut() {

@@ -350,6 +350,13 @@ fn build_segments(glyphs: &[Glyph], shapes: &[Shape]) -> Vec<Segment> {
             let size = seg.size.max(g.size);
             let gap = g.rect.x0 - last.rect.x1;
             let on_line = seg.same_line(g.baseline, g.size);
+            // PDFium reports a ligature such as "fi" as its letters, each with the box of the
+            // whole. Only "ff" repeats a letter, and it is wider than a single "f".
+            let same_box = (g.rect.x0 - last.rect.x0).abs() < 0.01 && (g.rect.x1 - last.rect.x1).abs() < 0.01;
+            if on_line && same_box && (last.ch != g.ch || (g.ch == 'f' && g.rect.width() > 0.45 * size)) {
+                seg.push(g, false);
+                continue;
+            }
             if on_line && last.ch == g.ch && (g.rect.x0 - last.rect.x0).abs() < 0.1 * size {
                 // Printed twice to look bold: one letter, but both copies belong to it.
                 let mut copy = g.clone();
@@ -1027,6 +1034,22 @@ pub(crate) mod tests {
         fn text(&mut self, x: f32, baseline: f32, text: &str) -> &mut Self {
             self.styled(x, baseline, 10.0, text, TextStyle::default())
         }
+        /// A ligature the way PDFium reports it: its letters, each with the box of the whole.
+        fn ligature(&mut self, x: f32, width: f32, baseline: f32, letters: &str) -> &mut Self {
+            for ch in letters.chars() {
+                self.glyphs.push(Glyph {
+                    index: self.glyphs.len(),
+                    ch,
+                    rect: Rect::new(x, baseline - 9.0, x + width, baseline + 2.0),
+                    baseline,
+                    size: 10.0,
+                    style: TextStyle::default(),
+                    math: false,
+                    upright: true,
+                });
+            }
+            self
+        }
         fn shape(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) -> &mut Self {
             self.shapes.push(Shape { rect: Rect::new(x0, y0, x1, y1), image: false });
             self
@@ -1040,6 +1063,19 @@ pub(crate) mod tests {
         fn kept(&self) -> Vec<String> {
             self.layout().kept.into_iter().map(|b| b.text).collect()
         }
+    }
+
+    #[test]
+    fn the_letters_of_a_ligature_stay_in_their_word() {
+        let mut p = Page::default();
+        p.text(50.0, 100.0, "We used the de")
+            .ligature(120.0, 5.6, 100.0, "fi")
+            .text(125.6, 100.0, "nition to o")
+            .ligature(180.6, 5.8, 100.0, "ff")
+            .text(186.4, 100.0, "er an o")
+            .ligature(221.4, 8.3, 100.0, "ffi")
+            .text(229.7, 100.0, "ce");
+        assert_eq!(p.blocks(), ["We used the definition to offer an office"]);
     }
 
     #[test]

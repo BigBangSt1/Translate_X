@@ -11,7 +11,8 @@ use translate_x_core::overlay::section_size;
 use translate_x_core::preview::{load_rgba, render_section_preview};
 use translate_x_core::review::{content_hash, ChatEntry, ChatRole, PageDecision, ReviewPage, ReviewSession};
 use translate_x_core::review_chat::ChatOutcome;
-use translate_x_core::{review_ops, AppConfig, LayoutMode};
+use tokio::sync::watch;
+use translate_x_core::{review_ops, web_view, AppConfig, LayoutMode, LlmProvider, ENV_FILE};
 
 const CONFIG_FILE: &str = "translate_x_config.json";
 
@@ -49,7 +50,10 @@ pub struct Shared {
     pub batch: Option<(usize, usize)>,
     pub chatting: bool,
     pub exporting: bool,
+    /// Asks a whole-document chat request to stop after the page it is on.
     pub stop_requested: bool,
+    /// Set while pages are being translated; sending `true` abandons the job at once.
+    pub stop_translation: Option<watch::Sender<bool>>,
     pub status: String,
     pub status_is_error: bool,
     pub logs: Vec<String>,
@@ -61,6 +65,13 @@ pub struct Shared {
 impl Shared {
     pub fn translating(&self) -> bool {
         self.translating_page.is_some() || self.batch.is_some()
+    }
+
+    /// The signal the next translation job listens to.
+    fn new_stop_signal(&mut self) -> watch::Receiver<bool> {
+        let (stop, stopped) = watch::channel(false);
+        self.stop_translation = Some(stop);
+        stopped
     }
 
     pub fn busy(&self) -> bool {
@@ -99,19 +110,35 @@ pub enum Action {
     GoTo(u32),
     TranslatePage(u32),
     TranslateRemaining,
-    Stop,
+    /// Translate these pages, skipping those already done or kept.
+    TranslatePages(Vec<u32>),
+    StopTranslation,
+    StopChat,
     SetKeep(u32, bool),
     SendChat,
     ClearChat,
     Undo,
-    Export,
+    /// Export these pages, or the whole document.
+    Export(Option<Vec<u32>>),
     RetryImage(ImageKey),
     OpenPath(PathBuf),
+    /// Show this page, original beside translation, in the web browser.
+    ViewOnWeb(u32),
+    SaveConfig,
+    PickProvider(LlmProvider),
+}
+
+/// Which pages the export window will write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportScope {
+    Translated,
+    Current,
+    Listed,
+    All,
 }
 
 pub struct TranslateXApp {
     pub cfg: AppConfig,
-    pub output_dir: PathBuf,
     pub page: u32,
     pub zoom: f32,
     /// Common scroll position of both panes, 0..=1.
@@ -119,6 +146,13 @@ pub struct TranslateXApp {
     pub chat_input: String,
     pub chat_whole_document: bool,
     pub show_settings: bool,
+    pub show_export: bool,
+    pub export_scope: ExportScope,
+    /// Page list typed in the export window.
+    pub export_list: String,
+    pub show_translate_pages: bool,
+    /// Page list typed in the "translate by page" window.
+    pub translate_list: String,
     pub textures: HashMap<ImageKey, egui::TextureHandle>,
     seen_generation: u64,
     shared: Arc<Mutex<Shared>>,
@@ -130,7 +164,8 @@ pub struct TranslateXApp {
 
 impl TranslateXApp {
     pub fn new(ctx: &egui::Context, initial_pdf: Option<PathBuf>) -> Self {
-        let cfg = AppConfig::load(Path::new(CONFIG_FILE)).unwrap_or_default();
+        let mut cfg = AppConfig::load(Path::new(CONFIG_FILE)).unwrap_or_default();
+        let key_error = cfg.load_api_key(Path::new(ENV_FILE)).err();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -138,7 +173,11 @@ impl TranslateXApp {
         let mut app = Self {
             show_settings: cfg.validate().is_err(),
             cfg,
-            output_dir: PathBuf::from("output"),
+            show_export: false,
+            export_scope: ExportScope::Translated,
+            export_list: String::new(),
+            show_translate_pages: false,
+            translate_list: String::new(),
             page: 1,
             zoom: 1.0,
             scroll: 0.0,
@@ -151,6 +190,9 @@ impl TranslateXApp {
             rt,
             ctx: ctx.clone(),
         };
+        if let Some(e) = key_error {
+            lock(&app.shared).error(e);
+        }
         if let Some(pdf) = initial_pdf {
             app.open_pdf(pdf);
         }
@@ -158,6 +200,18 @@ impl TranslateXApp {
     }
 
     fn save_config(&self) {
+        // The key goes first: the config file does not hold it, so a key that could not be
+        // written must not be dropped from an old config file.
+        match self.cfg.save_api_key(Path::new(ENV_FILE)) {
+            Ok(true) => lock(&self.shared).info(format!("Đã lưu API key vào {ENV_FILE}.")),
+            Ok(false) => {}
+            Err(e) => {
+                lock(&self.shared).error(format!("không lưu được API key: {e}"));
+                if !self.cfg.api_key.trim().is_empty() {
+                    return;
+                }
+            }
+        }
         if let Err(e) = self.cfg.save(Path::new(CONFIG_FILE)) {
             lock(&self.shared).error(format!("không lưu được cấu hình: {e}"));
         }
@@ -181,15 +235,35 @@ impl TranslateXApp {
                     self.open_pdf(p);
                 }
             }
+            Action::SaveConfig => self.save_config(),
+            Action::PickProvider(provider) => {
+                if let Err(e) = self.cfg.switch_provider(provider, Path::new(ENV_FILE)) {
+                    lock(&self.shared).error(format!("không đổi được nhà cung cấp: {e}"));
+                    return;
+                }
+                let (_, base_url, model) = crate::views::provider_defaults(provider);
+                self.cfg.base_url = base_url.to_string();
+                self.cfg.model = model.to_string();
+            }
             Action::PickOutputDir => {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                    self.output_dir = d;
+                    self.cfg.set_output_dir(d);
+                    self.save_config();
                 }
             }
             Action::GoTo(page) => self.go_to(page),
             Action::TranslatePage(page) => self.translate_page(page),
-            Action::TranslateRemaining => self.translate_remaining(),
-            Action::Stop => {
+            Action::TranslateRemaining => self.translate_batch(None),
+            Action::TranslatePages(pages) => self.translate_batch(Some(pages)),
+            Action::StopTranslation => {
+                let mut s = lock(&self.shared);
+                if let Some(stop) = &s.stop_translation {
+                    // Fails only when the job has just ended by itself.
+                    let _ = stop.send(true);
+                    s.info("Đang dừng dịch...");
+                }
+            }
+            Action::StopChat => {
                 let mut s = lock(&self.shared);
                 s.stop_requested = true;
                 s.info("Sẽ dừng sau trang đang xử lý.");
@@ -222,23 +296,41 @@ impl TranslateXApp {
                     }
                 }
             }
-            Action::Export => self.export(),
+            Action::Export(pages) => self.export(pages),
             Action::RetryImage(key) => {
                 lock(&self.shared).images.remove(&key);
             }
             Action::OpenPath(path) => {
-                // Explorer silently shows "Documents" for relative or missing paths.
-                let opened = std::path::absolute(&path).and_then(|p| {
-                    if p.extension().is_none() {
-                        std::fs::create_dir_all(&p)?;
-                    }
-                    Command::new("explorer").arg(p).spawn()
-                });
-                if let Err(e) = opened {
+                if let Err(e) = open_in_system(&path) {
                     lock(&self.shared).error(format!("không mở được {}: {e}", path.display()));
                 }
             }
+            Action::ViewOnWeb(page) => self.view_on_web(page),
         }
+    }
+
+    fn view_on_web(&mut self, page: u32) {
+        let (snapshot, pdf, dir) = {
+            let mut s = lock(&self.shared);
+            let Some(session) = &s.session else { return };
+            let Some(snapshot) = session.page(page).cloned() else { return };
+            let job = (snapshot, session.pdf_path.clone(), session.dir.clone());
+            s.info(format!("Đang mở trang {page} trên trình duyệt..."));
+            job
+        };
+        let (shared, ctx) = (self.shared.clone(), self.ctx.clone());
+        self.rt.spawn(async move {
+            let shown = web_view::write_view(&snapshot, &pdf, &dir)
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|path| open_in_system(&path).map_err(|e| format!("không mở được {}: {e}", path.display())));
+            let mut s = lock(&shared);
+            match shown {
+                Ok(()) => s.info(format!("Đã mở trang {page} trên trình duyệt. Sửa xong thì bấm lại để cập nhật.")),
+                Err(e) => s.error(e),
+            }
+            ctx.request_repaint();
+        });
     }
 
     fn go_to(&mut self, page: u32) {
@@ -260,9 +352,10 @@ impl TranslateXApp {
             s.opening = true;
             s.info(format!("Đang đọc {}...", pdf.display()));
         }
-        let (shared, ctx, out) = (self.shared.clone(), self.ctx.clone(), self.output_dir.clone());
+        let (shared, ctx) = (self.shared.clone(), self.ctx.clone());
+        let (out, earlier) = (self.cfg.output_dir.clone(), self.cfg.earlier_output_dirs.clone());
         self.rt.spawn_blocking(move || {
-            let result = review_ops::open_session(&pdf, &out);
+            let result = review_ops::open_session(&pdf, &out, &earlier);
             let mut s = lock(&shared);
             s.opening = false;
             match result {
@@ -289,40 +382,49 @@ impl TranslateXApp {
         if !self.llm_ready() {
             return;
         }
-        {
+        let mut stopped = {
             let mut s = lock(&self.shared);
             if s.translating() || s.chatting || s.session.is_none() {
                 return;
             }
             s.translating_page = Some(page);
             s.info(format!("Đang dịch trang {page}..."));
-        }
+            s.new_stop_signal()
+        };
         let (cfg, shared, ctx) = (self.cfg.clone(), self.shared.clone(), self.ctx.clone());
         self.rt.spawn(async move {
-            let result = translate_and_store(&cfg, &shared, page).await;
+            let job = translate_and_store(&cfg, &shared, page);
+            let result = review_ops::unless_stopped(&mut stopped, job).await;
             let mut s = lock(&shared);
             s.translating_page = None;
+            s.stop_translation = None;
             match result {
-                Ok(msg) => s.info(msg),
-                Err(e) => s.error(e),
+                None => s.info(format!("Đã dừng dịch. Trang {page} giữ như trước.")),
+                Some(Ok(msg)) => s.info(msg),
+                Some(Err(e)) => s.error(e),
             }
             ctx.request_repaint();
         });
     }
 
-    fn translate_remaining(&mut self) {
+    /// Translates the pages still to do, all of them or those in `only`.
+    fn translate_batch(&mut self, only: Option<Vec<u32>>) {
         if !self.llm_ready() {
             return;
         }
-        let total = {
+        let chosen = move |n: &u32| only.as_ref().is_none_or(|pages| pages.contains(n));
+        let (total, mut stopped) = {
             let mut s = lock(&self.shared);
-            let total = s.session.as_ref().map_or(0, |x| x.pending_pages().len());
-            if s.translating() || s.chatting || total == 0 {
+            let total = s.session.as_ref().map_or(0, |x| x.pending_pages().iter().filter(|n| chosen(n)).count());
+            if s.translating() || s.chatting || s.session.is_none() {
                 return;
             }
-            s.stop_requested = false;
+            if total == 0 {
+                s.info("Các trang đã chọn đều đã dịch hoặc đang giữ nguyên gốc. Muốn dịch lại, mở trang đó và bấm \"Dịch lại\".");
+                return;
+            }
             s.batch = Some((0, total));
-            total
+            (total, s.new_stop_signal())
         };
         let (cfg, shared, ctx) = (self.cfg.clone(), self.shared.clone(), self.ctx.clone());
         self.rt.spawn(async move {
@@ -332,11 +434,11 @@ impl TranslateXApp {
                 // Re-read every round: the user may keep or translate pages in the meantime.
                 let page = {
                     let mut s = lock(&shared);
-                    if s.stop_requested {
+                    if *stopped.borrow() {
                         break Ok(format!("Đã dừng sau {done} trang."));
                     }
                     let next = s.session.as_ref().and_then(|x| {
-                        let n = x.pending_pages().into_iter().find(|n| !no_text.contains(n))?;
+                        let n = x.pending_pages().into_iter().find(|n| chosen(n) && !no_text.contains(n))?;
                         Some((n, x.page(n)?.source.blocks.is_empty()))
                     });
                     match next {
@@ -353,7 +455,11 @@ impl TranslateXApp {
                     }
                 };
                 ctx.request_repaint();
-                match translate_and_store(&cfg, &shared, page).await {
+                let job = translate_and_store(&cfg, &shared, page);
+                let Some(result) = review_ops::unless_stopped(&mut stopped, job).await else {
+                    break Ok(format!("Đã dừng sau {done} trang. Trang {page} chưa được dịch."));
+                };
+                match result {
                     Ok(msg) => {
                         done += 1;
                         let mut s = lock(&shared);
@@ -366,6 +472,7 @@ impl TranslateXApp {
             let mut s = lock(&shared);
             s.translating_page = None;
             s.batch = None;
+            s.stop_translation = None;
             match outcome {
                 Ok(msg) if no_text.is_empty() => s.info(msg),
                 Ok(msg) => {
@@ -424,7 +531,8 @@ impl TranslateXApp {
         });
     }
 
-    fn export(&mut self) {
+    /// Writes the whole document, or the pages in `only`.
+    fn export(&mut self, only: Option<Vec<u32>>) {
         self.save_config();
         let session = {
             let mut s = lock(&self.shared);
@@ -432,18 +540,21 @@ impl TranslateXApp {
                 return;
             };
             s.exporting = true;
-            s.info("Đang xuất tệp...");
+            let pages = only.as_ref().map_or(session.pages.len(), Vec::len);
+            s.info(format!("Đang xuất {pages} trang..."));
             session
         };
-        let (cfg, out) = (self.cfg.clone(), self.output_dir.clone());
+        let (cfg, out) = (self.cfg.clone(), self.cfg.output_dir.clone());
         let (shared, ctx) = (self.shared.clone(), self.ctx.clone());
         self.rt.spawn(async move {
-            let result = review_ops::export_session(&cfg, &session, &out).await;
+            let result = review_ops::export_session(&cfg, &session, &out, only.as_deref()).await;
             let mut s = lock(&shared);
             s.exporting = false;
             match result {
                 Ok(report) => {
-                    let images = session.image_pages().len();
+                    let chosen = |n: &u32| only.as_ref().is_none_or(|pages| pages.contains(n));
+                    let images = session.image_pages().iter().filter(|n| chosen(n)).count();
+                    let pages = only.as_ref().map_or(session.pages.len(), Vec::len);
                     let name = report
                         .output_html
                         .as_deref()
@@ -452,7 +563,7 @@ impl TranslateXApp {
                         .unwrap_or_default();
                     s.info(format!(
                         "Đã xuất {name}: {} trang dịch, {images} trang giữ ảnh gốc.",
-                        session.total_pages() as usize - images
+                        pages - images
                     ));
                     s.last_html = report.output_html;
                     s.last_pdf = report.output_pdf;
@@ -569,6 +680,16 @@ impl TranslateXApp {
         self.request_image(key.clone(), Some(html));
         Some(key)
     }
+}
+
+/// Opens a file or folder the way a double click would.
+fn open_in_system(path: &Path) -> std::io::Result<()> {
+    // Explorer silently shows "Documents" for relative or missing paths.
+    let path = std::path::absolute(path)?;
+    if path.extension().is_none() {
+        std::fs::create_dir_all(&path)?;
+    }
+    Command::new("explorer").arg(path).spawn().map(drop)
 }
 
 /// Translates `page` and stores the result. Replacing an existing translation can be undone.
